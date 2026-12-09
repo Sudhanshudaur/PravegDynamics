@@ -8,7 +8,7 @@ spring:
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:mysql://localhost:3306/${MYSQL_DB:praveg}?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
     username: ${MYSQL_USER:root}
-    password: ${MYSQL_PASSWORD:yash}
+    password: ${MYSQL_PASSWORD:write_password_here}
     driver-class-name: com.mysql.cj.jdbc.Driver
 
   jpa:
