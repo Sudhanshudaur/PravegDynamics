@@ -156,13 +156,6 @@
     border-radius: 999px;
   }
 
-  /* Position map zoom/compass controls cleanly below the floating top bar */
-  .maplibregl-ctrl-top-right,
-  .leaflet-top.leaflet-right {
-    top: 68px !important;
-    right: 6px !important;
-  }
-
   /* Verdict badge base */
   .verdict-badge {
     display: inline-flex;
@@ -240,4 +233,18 @@
 
 @keyframes draw-path {
   to { stroke-dashoffset: 0; }
+}
+
+/* Position map zoom/compass controls cleanly below the floating top bar */
+.maplibregl-map .maplibregl-ctrl-top-right,
+.leaflet-container .leaflet-top.leaflet-right {
+  top: 68px !important;
+  right: 6px !important;
+}
+
+@media (min-width: 768px) {
+  .maplibregl-map .maplibregl-ctrl-bottom-right,
+  .leaflet-container .leaflet-bottom.leaflet-right {
+    right: 460px !important;
+  }
 }

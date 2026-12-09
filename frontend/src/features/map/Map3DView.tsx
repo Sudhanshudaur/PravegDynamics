@@ -12,6 +12,36 @@ interface Map3DViewProps {
   result: PredictResponse | null
 }
 
+/** Compute perpendicular side-view bearing & distance-aware zoom for a 3D flight. */
+function computeSideViewCamera(
+  launchLat: number,
+  launchLon: number,
+  landingLat: number,
+  landingLon: number
+) {
+  const midLat = (launchLat + landingLat) / 2
+  const cosLat = Math.cos((midLat * Math.PI) / 180)
+  const dEast = (landingLon - launchLon) * 111_320 * cosLat
+  const dNorth = (landingLat - launchLat) * 111_320
+  const distM = Math.hypot(dEast, dNorth)
+  const flightBearingDeg = (Math.atan2(dEast, dNorth) * 180) / Math.PI
+  // View from ~75 deg off the flight axis so 3D altitude and drop-lines stand out
+  const sideBearing = flightBearingDeg + 75
+  // Fit zoom to flight distance (short flights zoom closer, long flights zoom out)
+  const zoom =
+    distM < 400 ? 15.2 :
+    distM < 1000 ? 14.2 :
+    distM < 2500 ? 13.2 :
+    distM < 6000 ? 12.2 : 11.4
+  return {
+    center: [(launchLon + landingLon) / 2, midLat] as [number, number],
+    zoom,
+    pitch: 72,
+    bearing: sideBearing,
+    distM,
+  }
+}
+
 /**
  * Interactive 3D Map + 3D Glide Trajectory viewer using MapLibre GL JS
  * (free OSM tiles + free Terrarium 3D terrain) and a Three.js CustomLayer
@@ -20,7 +50,7 @@ interface Map3DViewProps {
 export function Map3DView({ result }: Map3DViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<maplibregl.Map | null>(null)
-  const gliderMeshRef = useRef<THREE.Mesh | null>(null)
+  const gliderMeshRef = useRef<THREE.Object3D | null>(null)
   const pathCoordsRef = useRef<THREE.Vector3[]>([])
   const playIdxRef = useRef(0)
   const playingRef = useRef(false)
@@ -41,13 +71,14 @@ export function Map3DView({ result }: Map3DViewProps) {
   // Initialize MapLibre 3D map
   useEffect(() => {
     if (!containerRef.current) return
+    const cam = computeSideViewCamera(launchLat, launchLon, landingLat, landingLon)
 
     const map = new maplibregl.Map({
       container: containerRef.current,
-      center: [(launchLon + landingLon) / 2, (launchLat + landingLat) / 2],
-      zoom: 12.2,
-      pitch: 62,
-      bearing: -25,
+      center: cam.center,
+      zoom: cam.zoom,
+      pitch: cam.pitch,
+      bearing: cam.bearing,
       style: {
         version: 8,
         sources: {
@@ -210,7 +241,19 @@ export function Map3DView({ result }: Map3DViewProps) {
         )
       }
 
-      const airVecs = pts.map((p) => toLocal(p.lon, p.lat, p.heightM))
+      const rawAirVecs = pts.map((p) => toLocal(p.lon, p.lat, p.heightM))
+      const spanM = Math.max(50, rawAirVecs[0].distanceTo(rawAirVecs[rawAirVecs.length - 1]))
+      const startH = pts[0].heightM
+      const endH = pts[pts.length - 1].heightM
+      // Smooth S-curve descent from high mountain launch down to valley landing
+      const airVecs = pts.map((p, i) => {
+        const t = pts.length > 1 ? i / (pts.length - 1) : 0
+        const smoothT = t * t * (3 - 2 * t)
+        const blendedT = 0.35 * t + 0.65 * smoothT
+        const curvedH = startH + (endH - startH) * blendedT
+        const safeH = i === 0 || i === pts.length - 1 ? p.heightM : Math.max(p.groundM + 8, curvedH)
+        return toLocal(p.lon, p.lat, safeH)
+      })
       const groundVecs = pts.map((p) => toLocal(p.lon, p.lat, p.groundM))
       pathCoordsRef.current = airVecs
 
@@ -229,6 +272,9 @@ export function Map3DView({ result }: Map3DViewProps) {
           const ambient = new THREE.AmbientLight(0xffffff, 0.9)
           scene.add(ambient)
 
+          const tubeRadius = Math.max(4, Math.min(14, spanM * 0.0035))
+          const markerRadius = Math.max(8, Math.min(28, spanM * 0.007))
+
           // 3D elevated glide trajectory (deduplicate consecutive points so TubeGeometry never gets NaN tangents)
           const uniqueAirVecs: THREE.Vector3[] = []
           for (const v of airVecs) {
@@ -241,7 +287,7 @@ export function Map3DView({ result }: Map3DViewProps) {
 
           if (uniqueAirVecs.length >= 2) {
             const curve = new THREE.CatmullRomCurve3(uniqueAirVecs)
-            const tubeGeo = new THREE.TubeGeometry(curve, Math.min(200, uniqueAirVecs.length * 2), 24, 8, false)
+            const tubeGeo = new THREE.TubeGeometry(curve, Math.min(240, uniqueAirVecs.length * 3), tubeRadius, 12, false)
             const tubeMat = new THREE.MeshBasicMaterial({
               color: pathColorHexNum,
               side: THREE.DoubleSide,
@@ -259,25 +305,25 @@ export function Map3DView({ result }: Map3DViewProps) {
 
           // Ground shadow track
           const groundGeo = new THREE.BufferGeometry().setFromPoints(groundVecs)
-          const groundMat = new THREE.LineBasicMaterial({ color: 0x1482a5, transparent: true, opacity: 0.75 })
+          const groundMat = new THREE.LineBasicMaterial({ color: 0x0b1b26, transparent: true, opacity: 0.75 })
           const groundLine = new THREE.Line(groundGeo, groundMat)
           groundLine.frustumCulled = false
           scene.add(groundLine)
 
           // Vertical clearance drop-lines every N points
           const dropVerts: THREE.Vector3[] = []
-          const stride = Math.max(1, Math.floor(airVecs.length / 20))
+          const stride = Math.max(1, Math.floor(airVecs.length / 18))
           for (let i = 0; i < airVecs.length; i += stride) {
             dropVerts.push(airVecs[i], groundVecs[i])
           }
           const dropGeo = new THREE.BufferGeometry().setFromPoints(dropVerts)
-          const dropMat = new THREE.LineBasicMaterial({ color: 0xb4d3e2, transparent: true, opacity: 0.55 })
+          const dropMat = new THREE.LineBasicMaterial({ color: 0xb4d3e2, transparent: true, opacity: 0.5 })
           const dropLines = new THREE.LineSegments(dropGeo, dropMat)
           dropLines.frustumCulled = false
           scene.add(dropLines)
 
           // Launch & Landing 3D markers
-          const markerGeo = new THREE.SphereGeometry(48, 16, 16)
+          const markerGeo = new THREE.SphereGeometry(markerRadius, 16, 16)
           const launchMesh = new THREE.Mesh(markerGeo, new THREE.MeshBasicMaterial({ color: 0x2fb38a, side: THREE.DoubleSide }))
           launchMesh.position.copy(airVecs[0])
           launchMesh.frustumCulled = false
@@ -288,9 +334,9 @@ export function Map3DView({ result }: Map3DViewProps) {
           endMesh.frustumCulled = false
           scene.add(endMesh)
 
-          // Animated 3D glider sphere
+          // Animated 3D glider marker
           const gliderMesh = new THREE.Mesh(
-            new THREE.SphereGeometry(62, 16, 16),
+            new THREE.SphereGeometry(markerRadius * 1.35, 16, 16),
             new THREE.MeshBasicMaterial({ color: 0xe8f1f5, side: THREE.DoubleSide })
           )
           gliderMesh.position.copy(airVecs[0])
@@ -343,11 +389,12 @@ export function Map3DView({ result }: Map3DViewProps) {
       const flyKey = `${launchLat.toFixed(4)},${launchLon.toFixed(4)},${landingLat.toFixed(4)},${landingLon.toFixed(4)}`
       if (lastFlyKeyRef.current !== flyKey) {
         lastFlyKeyRef.current = flyKey
+        const cam = computeSideViewCamera(launchLat, launchLon, landingLat, landingLon)
         map.flyTo({
-          center: [(launchLon + landingLon) / 2, (launchLat + landingLat) / 2],
-          zoom: 12.2,
-          pitch: 62,
-          bearing: -25,
+          center: cam.center,
+          zoom: cam.zoom,
+          pitch: cam.pitch,
+          bearing: cam.bearing,
           duration: 900,
         })
       }
@@ -392,11 +439,12 @@ export function Map3DView({ result }: Map3DViewProps) {
   }, [playing])
 
   const resetCamera = () => {
+    const cam = computeSideViewCamera(launchLat, launchLon, landingLat, landingLon)
     mapRef.current?.flyTo({
-      center: [(launchLon + landingLon) / 2, (launchLat + landingLat) / 2],
-      zoom: 12.2,
-      pitch: 62,
-      bearing: -25,
+      center: cam.center,
+      zoom: cam.zoom,
+      pitch: cam.pitch,
+      bearing: cam.bearing,
       duration: 700,
     })
   }
